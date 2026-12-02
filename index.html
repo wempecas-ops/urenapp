@@ -1482,6 +1482,8 @@ const iso_=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+Str
 const vandaagIso=()=>iso_(new Date());
 
 function bedrijf(){const r=DB.get('instellingen','bedrijf');return {...BEDRIJF_STANDAARD,...((r&&r.waarde)||{})}}
+// Bestandsnaam van een factuur-pdf: nummer, onze eigen naam en de klant, zodat de ontvanger na het opslaan ziet van wie hij is
+function factuurBestandsnaam(f){const b=bedrijf();return [(f.soort==='credit'?'Creditnota':'Factuur')+' '+(f.nummer||'concept'),[b.naam,b.onderNaam].filter(Boolean).join(' '),(f.klant&&f.klant.naam)||''].filter(Boolean).join(' - ').replace(/[\\/:*?"<>|]/g,'').replace(/\s+/g,' ').trim()+'.pdf'}
 function factuurTotalen(regels){
   const groepen={};let excl=0;
   (regels||[]).forEach(r=>{const t=r2(getal(r.aantal)*getal(r.prijs));excl+=t;const k=r.btw||'21';groepen[k]=r2((groepen[k]||0)+t)});
@@ -2236,7 +2238,7 @@ async function factuurPdf(id,actie){
   try{
     const img=await pdfKlaarmaken();
     const def=factuurPdfDef(f,bedrijf(),img);
-    const naam=((f.soort==='credit'?'Creditnota ':'Factuur ')+(f.nummer||'concept')+' - '+((f.klant&&f.klant.naam)||'')).replace(/[\\/:*?"<>|]/g,'').trim()+'.pdf';
+    const naam=factuurBestandsnaam(f);
     const doc=pdfMake.createPdf(def);
     if(actie==='blob')return await new Promise(ok=>doc.getBlob(ok));
     if(actie==='download'){doc.download(naam);return}
@@ -2863,7 +2865,7 @@ async function mtsPdf(id,actie){
     await pdfKlaarmaken();
     if(!MTS_LOGO)MTS_LOGO=await naarDataUrl('/mts-logo.jpg').catch(()=>null);
     const doc=pdfMake.createPdf(mtsPdfDef(f,mtsGegevens(),MTS_LOGO));
-    const naam=('Factuur '+(f.nummer||'')+' - '+((f.klant&&f.klant.naam)||'')).replace(/[\\/:*?"<>|]/g,'').trim()+'.pdf';
+    const naam=factuurBestandsnaam(f);
     if(actie==='blob')return await new Promise(ok=>doc.getBlob(ok));
     if(actie==='download'){doc.download(naam);return}
     doc.getBlob(b=>{const u=URL.createObjectURL(b);if(w)w.location.href=u;else window.open(u,'_blank')});
@@ -4297,7 +4299,7 @@ function openFactuurVersturen(id,soort){
     const knop=$('fmSend');knop.disabled=true;knop.textContent='Bezig met versturen…';
     try{
       const map='facturen/'+f.id+'/'+Date.now().toString(36)+'-';
-      const fnaam=((f.soort==='credit'?'Creditnota ':'Factuur ')+f.nummer+' - '+((f.klant&&f.klant.naam)||'')).replace(/[\\/:*?"<>|]/g,'').trim()+'.pdf';
+      const fnaam=factuurBestandsnaam(f);
       const pdf=await factuurPdf(f.id,'blob');
       const factuurPad=await opslagUpload(map+'factuur.pdf',pdf,'application/pdf');
       const bijlagen=[];
@@ -5368,7 +5370,7 @@ async function downloadVolledigeBackup(knop){
     let j=0;
     for(const f of def){
       j++;stand('Facturen '+j+' van '+def.length+'…');
-      try{const bl=await factuurPdf(f.id,'blob');const naam=((f.soort==='credit'?'Creditnota ':'Factuur ')+f.nummer+' - '+((f.klant&&f.klant.naam)||'')).replace(/[\\/:*?"<>|]/g,'').trim()+'.pdf';zip.file('facturen/'+(f.factuurdatum||'').slice(0,4)+'/'+naam,bl)}catch(e){mis++}
+      try{const bl=await factuurPdf(f.id,'blob');const naam=factuurBestandsnaam(f);zip.file('facturen/'+(f.factuurdatum||'').slice(0,4)+'/'+naam,bl)}catch(e){mis++}
     }
     stand('Zip maken…');
     const blob=await zip.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6}});
