@@ -1066,6 +1066,11 @@ async function openWerkbon(paren){
   const alle=alleKlussen();
   const items=paren.map(p=>alle.find(k=>k.id===p.klusId)).filter(Boolean);
   if(!items.length){toast('Geen klussen gekozen','error');return}
+  // Op een telefoon werkt een nieuw afdrukvenster niet (pop-up geblokkeerd, geen "Opslaan als PDF"): daar maken we de pdf en delen of downloaden die
+  if((window.matchMedia&&matchMedia('(pointer:coarse)').matches)||window.innerWidth<768){
+    try{toast('Werkbon wordt gemaakt…');await werkbonDelen(items)}catch(err){toast('Werkbon maken mislukt: '+err.message,'error')}
+    return;
+  }
   const metFoto=items.some(k=>(k.fotos||[]).length);
   const foto=metFoto&&confirm('Foto\'s (bijv. weegbon) bij de klus meenemen op de werkbon?');
   const w=window.open('','_blank');
@@ -4360,6 +4365,16 @@ function werkbonPdfDef(lijst,b,img){
         {width:150,stack:[{text:'Datum:',fontSize:8.4},{canvas:[{type:'line',x1:0,y1:26,x2:150,y2:26,lineWidth:0.7,lineColor:inkt}]}]}]}
     ]
   };
+}
+// Werkbon-pdf aan de telefoon aanbieden: deelmenu (WhatsApp, mail, opslaan) en anders gewoon downloaden
+async function werkbonDelen(items){
+  const bl=await werkbonPdfBlob(items);
+  const kl0=items[0].klant;const dd=[...new Set(items.map(k=>k.datum))].filter(Boolean).sort();
+  const naam=('Werkbon '+(kl0?kl0.naam:'')+' '+(dd.length>1?dd[0]+' tm '+dd[dd.length-1]:(dd[0]||''))).replace(/[\\/:*?"<>|]/g,'').replace(/\s+/g,' ').trim()+'.pdf';
+  const file=new File([bl],naam,{type:'application/pdf'});
+  if(navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file],title:naam});return}catch(e){if(e&&e.name==='AbortError')return}}
+  const u=URL.createObjectURL(bl);const a=document.createElement('a');a.href=u;a.download=naam;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);
+  toast('Werkbon gedownload als pdf');
 }
 async function werkbonPdfBlob(klussen){
   if(!klussen.length)throw new Error('Geen klussen');
