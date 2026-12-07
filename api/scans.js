@@ -11,7 +11,11 @@
 //
 // ?soort=inkoop doet hetzelfde voor inkomende facturen: mails aan  ...+inkoop@gmail.com  komen in de
 // tabel "inkoopfacturen" (map inkoop/), met de tekst van de mail erbij (voor doorgestuurde facturen).
+// Elke NIEUWE inkoopfactuur gaat daarna als bijlage door naar het Yuki-mailadres uit de bedrijfsgegevens
+// (wachtrij en logboek: tabel "inkoop_yuki", zie yuki-inkoop.sql). Wat al eerder binnen was niet.
 const tls = require('tls');
+const crypto = require('crypto');
+const nodemailer = require('nodemailer');
 
 const URL_SB = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
 const ANON = process.env.SUPABASE_ANON_KEY || '';
@@ -150,6 +154,77 @@ function tekstUit(raw) {
   return /^text\/html/i.test(ct) ? '<' + t : t;
 }
 
+// ---------- doorsturen naar Yuki ----------
+const MAX_YUKI_BYTES = 18 * 1024 * 1024, MAX_POGINGEN = 5;
+const opslagPad = p => '/storage/v1/object/bijlagen/' + String(p).split('/').map(encodeURIComponent).join('/');
+async function haalBestand(pad) {
+  const r = await fetch(URL_SB + opslagPad(pad), { headers: kop() });
+  if (!r.ok) throw new Error('Bestand niet gevonden (' + r.status + ')');
+  return Buffer.from(await r.arrayBuffer());
+}
+function maakTransport() {
+  const user = process.env.SMTP_USER || process.env.GMAIL_USER || '';
+  const pass = (process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
+  const poort = Number(process.env.SMTP_PORT || 465);
+  return { van: user, post: nodemailer.createTransport({ host: process.env.SMTP_HOST || 'smtp.gmail.com', port: poort, secure: poort === 465, auth: { user, pass } }) };
+}
+const wachtrij = (id, o) => sb('/rest/v1/inkoop_yuki?id=eq.' + encodeURIComponent(id), { method: 'PATCH', prefer: 'return=minimal', json: o });
+
+async function naarYuki(start) {
+  const uit = { verstuurd: 0, mislukt: 0 };
+  const inst = ((await sb('/rest/v1/instellingen?id=eq.bedrijf&select=waarde')) || [])[0];
+  const w = (inst && inst.waarde) || {};
+  const aan = String(w.yuki_email || w.yukiEmail || '').trim();
+  if (!/^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]+$/.test(aan)) return uit;
+  const open = (await sb('/rest/v1/inkoop_yuki?verstuurd_op=is.null&pogingen=lt.' + MAX_POGINGEN + '&order=created_at.asc&limit=100&select=id,pogingen')) || [];
+  if (!open.length) return uit;
+  const rijen = (await sb('/rest/v1/inkoopfacturen?id=in.(' + open.map(o => encodeURIComponent(o.id)).join(',') + ')&select=id,message_id,bestandsnaam,pad,type,onderwerp,status')) || [];
+  const per = new Map();                                     // één Yuki-mail per binnengekomen mail
+  for (const o of open) {
+    const r = rijen.find(x => x.id === o.id);
+    if (!r || !r.pad || r.status === 'weg') { await sb('/rest/v1/inkoop_yuki?id=eq.' + encodeURIComponent(o.id), { method: 'DELETE' }); continue }
+    if (!per.has(r.message_id)) per.set(r.message_id, []);
+    per.get(r.message_id).push(Object.assign({ pogingen: o.pogingen }, r));
+  }
+  let transport = null;
+  for (const [msgId, groep] of per) {
+    if (Date.now() - start > 50000) break;                   // de rest gaat de volgende ronde
+    // een plaatje naast een pdf is een logo of schermafdruk, geen factuur
+    const metPdf = (await sb('/rest/v1/inkoopfacturen?select=id&limit=1&type=eq.application%2Fpdf&message_id=eq.' + encodeURIComponent(msgId))) || [];
+    const bijlagen = [], mee = [], hashes = new Set();
+    let totaal = 0;
+    for (const r of groep) {
+      if (metPdf.length && r.type !== 'application/pdf') { await sb('/rest/v1/inkoop_yuki?id=eq.' + encodeURIComponent(r.id), { method: 'DELETE' }); continue }
+      // claimen, zodat de nachtronde en "Nu ophalen" niet allebei versturen
+      const nu = new Date();
+      const claim = await sb('/rest/v1/inkoop_yuki?id=eq.' + encodeURIComponent(r.id) + '&verstuurd_op=is.null&or=(bezig_tot.is.null,bezig_tot.lt.' + nu.toISOString() + ')', { method: 'PATCH', prefer: 'return=representation', json: { bezig_tot: new Date(nu.getTime() + 5 * 60000).toISOString() } });
+      if (!Array.isArray(claim) || !claim.length) continue;
+      try {
+        const data = await haalBestand(r.pad);
+        const hash = crypto.createHash('sha256').update(data).digest('hex');
+        const eerder = (await sb('/rest/v1/inkoop_yuki?select=id&limit=1&verstuurd_op=not.is.null&hash=eq.' + hash)) || [];
+        if (eerder.length || hashes.has(hash)) { await wachtrij(r.id, { hash, verstuurd_op: nu.toISOString(), bezig_tot: null, fout: 'zelfde bestand al verstuurd' }); continue }
+        if (bijlagen.length && totaal + data.length > MAX_YUKI_BYTES) { await wachtrij(r.id, { bezig_tot: null }); continue }
+        totaal += data.length; hashes.add(hash);
+        bijlagen.push({ filename: String(r.bestandsnaam || 'factuur.pdf').replace(/[\r\n"\\/:*?<>|]/g, '').slice(-120), content: data });
+        mee.push(Object.assign({ hash }, r));
+      } catch (e) { uit.mislukt++; await wachtrij(r.id, { bezig_tot: null, pogingen: r.pogingen + 1, fout: e.message.slice(0, 200) }) }
+    }
+    if (!mee.length) continue;
+    const onderwerp = String(mee[0].onderwerp || mee[0].bestandsnaam || '').replace(/^\s*((fw|fwd|doorst|tr|wg)\s*:\s*)+/i, '').replace(/[\r\n]+/g, ' ').slice(0, 180);
+    try {
+      transport = transport || maakTransport();
+      await transport.post.sendMail({ from: { name: 'Cas Wempe Mesthandel & Transport', address: transport.van }, to: aan, subject: 'Inkoopfactuur: ' + onderwerp, text: 'Inkoopfactuur in de bijlage.', attachments: bijlagen });
+    } catch (e) {
+      uit.mislukt += mee.length;
+      for (const r of mee) await wachtrij(r.id, { bezig_tot: null, pogingen: r.pogingen + 1, fout: e.message.slice(0, 200) });
+      continue;
+    }
+    for (const r of mee) { await wachtrij(r.id, { hash: r.hash, verstuurd_op: new Date().toISOString(), bezig_tot: null, fout: null }); uit.verstuurd++ }
+  }
+  return uit;
+}
+
 async function magAanroepen(req) {
   const auth = String(req.headers.authorization || '');
   if (process.env.CRON_SECRET && auth === 'Bearer ' + process.env.CRON_SECRET) return true;
@@ -220,6 +295,10 @@ module.exports = async (req, res) => {
           if (!Array.isArray(rij) || !rij.length) continue;            // stond er al
           try { await sb('/storage/v1/object/bijlagen/' + pad.split('/').map(encodeURIComponent).join('/'), { method: 'POST', body: b.data, headers: { 'Content-Type': b.type, 'x-upsert': 'true' } }) }
           catch (e) { await sb('/rest/v1/' + S.tabel + '?id=eq.' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => {}); throw e }
+          if (soort === 'inkoop') {
+            try { await sb('/rest/v1/inkoop_yuki?on_conflict=id', { method: 'POST', prefer: 'resolution=ignore-duplicates,return=minimal', json: { id } }) }
+            catch (e) { uit.yukiFout = e.message }
+          }
           uit.bestanden++;
         }
         uit.berichten++;
@@ -230,6 +309,11 @@ module.exports = async (req, res) => {
       await sb('/rest/v1/instellingen', { method: 'POST', prefer: 'resolution=merge-duplicates,return=minimal', json: { id: S.staat, waarde: { uidvalidity: uv, laatste: Math.max(laatste, vanaf - 1), op: new Date().toISOString() } } });
     }
     uit.ok = true; uit.meer = uids.length > uit.berichten;
+    if (soort === 'inkoop') {
+      imap.sluit(); imap = null;
+      // een fout bij Yuki mag het ophalen niet laten mislukken
+      try { uit.yuki = await naarYuki(start) } catch (e) { uit.yukiFout = e.message }
+    }
     return stuur(200, uit);
   } catch (e) {
     uit.fout = e.message;

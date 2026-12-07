@@ -2255,7 +2255,7 @@ async function factuurPdf(id,actie){
 // === INKOOP (inkomende facturen) ==========================================
 // Doorsturen naar facturencaswempe+inkoop@gmail.com → /api/scans?soort=inkoop zet ze in "inkoopfacturen".
 // De app leest de pdf, vult leverancier/datum/bedragen in (te controleren) en leert per leverancier.
-const INK={tab:'controle',bezig:false,lezen:false,zoek:'',jaar:null,kw:null,open:null,fout:''};
+const INK={tab:'controle',bezig:false,lezen:false,zoek:'',jaar:null,kw:null,open:null,fout:'',yuki:{}};
 const INK_CAT=['Brandstof','Onderhoud & reparatie','Onderdelen','Banden','Tol','Verzekering','Lease & financiering','Huur','Inhuur & charters','Kantoor & telefoon','Overig'];
 const inkGetal=s=>{s=String(s).replace(/[€\s]/g,'');if(/,\d{2}$/.test(s))s=s.replace(/\./g,'').replace(',','.');else s=s.replace(/,/g,'');const n=parseFloat(s);return isNaN(n)?null:n};
 const INK_BEDRAG=/-?€?\s?-?\d{1,3}(?:[.\s]\d{3})*,\d{2}(?!\d)|-?€?\s?-?\d+\.\d{2}(?!\d)/g;
@@ -2346,6 +2346,7 @@ async function inkOphalen(stil){
   try{await zorgVoorToken();const r=await fetch('/api/scans?soort=inkoop',{method:'POST',headers:{Authorization:'Bearer '+AUTH_TOKEN}});let j={};try{j=await r.json()}catch(e){}
     if(!r.ok||!j.ok){INK.fout=j.fout||('Fout '+r.status);if(!stil)toast('Ophalen mislukt: '+INK.fout,'error')}else{INK.fout='';if(j.berichten&&!stil)toast(j.berichten+' nieuwe mail'+(j.berichten===1?'':'s')+' met facturen','success');else if(!stil)toast('Geen nieuwe facturen','success')}
     const o=await sbREST('/rest/v1/inkoopfacturen?select=*&order=ontvangen_op.desc&limit=5000');if(Array.isArray(o)){CACHE.inkoopfacturen=o;cacheBewaar()}
+    try{const y=await sbREST('/rest/v1/inkoop_yuki?select=id,verstuurd_op,fout&order=created_at.desc&limit=5000');if(Array.isArray(y))INK.yuki=Object.fromEntries(y.map(x=>[x.id,x]))}catch(e){}
   }catch(e){if(!stil)toast('Ophalen mislukt: '+e.message,'error')}
   finally{INK.bezig=false;INK.laatst=Date.now();if(currentBeheerTab==='inkoop')renderInkoop();inkLeesAlles()}
 }
@@ -2404,10 +2405,11 @@ function renderInkoop(){
   lijst.sort((a,b)=>String(datumVan(b)).localeCompare(String(datumVan(a))));
   const vandaag=vandaagIso();const openTot=r2(tabs.open.reduce((s,r)=>s+(Number(r.bedragIncl)||0),0));
   const kaart=(t,v,sub,kleur)=>`<div class="zk-kaart" style="padding:14px 16px;flex:1 1 170px"><div style="font-size:12px;color:#5a655e">${t}</div><div style="font-size:22px;font-weight:700;margin-top:4px;color:${kleur||'inherit'}">${v}</div>${sub?`<div style="font-size:12px;color:#5a655e;margin-top:2px">${sub}</div>`:''}</div>`;
+  const yk=r=>{const y=INK.yuki[r.id];if(!y)return '';const verstuurd=y.verstuurdOp||y.verstuurd_op;return verstuurd?'<div style="font-size:12px;color:#245a39;margin-top:2px">✓ naar Yuki</div>':`<div style="font-size:12px;color:${y.fout?'#b42318':'#8a5a12'};margin-top:2px">${y.fout?'Naar Yuki mislukt':'Wacht op Yuki'}</div>`};
   const rij=r=>{const verl=!r.betaaldOp&&r.vervaldatum&&r.vervaldatum<vandaag;const ctrl=r.status==='nieuw';
     return `<tr style="border-top:1px solid #eef0ec;vertical-align:top">
       <td style="padding:10px 8px"><input type="checkbox" data-inkbet="${esc(r.id)}" ${r.betaaldOp?'checked':''} ${ctrl?'disabled title="Eerst controleren"':'title="Betaald"'} style="width:20px;height:20px;min-height:auto" aria-label="Betaald"></td>
-      <td style="padding:10px 8px;min-width:180px"><div style="font-weight:600">${esc(r.leverancier||'(leverancier onbekend)')}</div><div style="font-size:12px;color:#5a655e">${esc([r.factuurnummer,r.categorie].filter(Boolean).join(' · ')||r.bestandsnaam||'')}</div>${ctrl?`<div style="font-size:12px;color:#8a5a12;margin-top:2px">${r.tekst==null?'Wordt gelezen…':'Nakijken'}</div>`:''}</td>
+      <td style="padding:10px 8px;min-width:180px"><div style="font-weight:600">${esc(r.leverancier||'(leverancier onbekend)')}</div><div style="font-size:12px;color:#5a655e">${esc([r.factuurnummer,r.categorie].filter(Boolean).join(' · ')||r.bestandsnaam||'')}</div>${ctrl?`<div style="font-size:12px;color:#8a5a12;margin-top:2px">${r.tekst==null?'Wordt gelezen…':'Nakijken'}</div>`:''}${yk(r)}</td>
       <td style="padding:10px 8px;white-space:nowrap">${esc(datumNL(r.factuurdatum)||'—')}${r.vervaldatum?`<div style="font-size:12px;color:${verl?'#b42318':'#5a655e'}">${verl?'verlopen ':'vervalt '}${esc(datumNL(r.vervaldatum))}</div>`:''}${r.betaaldOp?`<div style="font-size:12px;color:#245a39">betaald ${esc(datumNL(r.betaaldOp))}</div>`:''}</td>
       <td style="padding:10px 8px;text-align:right;white-space:nowrap"><div style="font-weight:600">${r.bedragIncl!=null?eurF(r.bedragIncl):'—'}</div><div style="font-size:12px;color:#5a655e">${r.btwBedrag!=null?'btw '+eurF(r.btwBedrag):''}</div></td>
       <td style="padding:8px;text-align:right;white-space:nowrap">${ctrl&&r.tekst!=null?`<button type="button" data-inkok="${esc(r.id)}" class="zk-hoofd" style="min-height:36px;padding:0 10px;font-size:13px">Klopt</button> `:''}<button type="button" data-inkopen="${esc(r.id)}" class="zk-knop" style="min-height:36px;padding:0 10px;font-size:13px">${ctrl?'Bekijk & wijzig':'Open'}</button></td></tr>`};
@@ -2415,7 +2417,7 @@ function renderInkoop(){
    <div style="display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:6px">
     <div><div class="zk-label">Financieel</div><h1 style="margin:6px 0 0;font-size:28px;font-weight:600">Inkoopfacturen</h1></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" id="inkNieuw" class="zk-knop">+ Handmatig</button><button type="button" id="inkOphalen" class="zk-hoofd" ${INK.bezig?'disabled':''}>${INK.bezig?'Ophalen…':'Nu ophalen'}</button></div></div>
-   <p style="font-size:13px;color:#5a655e;margin:0 0 4px">Stuur facturen door naar <strong>facturencaswempe+inkoop@gmail.com</strong>. Ze komen hier vanzelf binnen (elke nacht, of met "Nu ophalen").</p>
+   <p style="font-size:13px;color:#5a655e;margin:0 0 4px">Stuur facturen door naar <strong>facturencaswempe+inkoop@gmail.com</strong>. Ze komen hier vanzelf binnen (elke nacht, of met "Nu ophalen") en gaan dan meteen door naar Yuki.</p>
    ${INK.fout?`<p style="font-size:13px;color:#b42318;margin:0 0 6px">${esc(INK.fout)}</p>`:''}
    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:16px 0 10px">
     <span style="font-weight:600;font-size:15px">Overzicht</span>
