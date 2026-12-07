@@ -166,19 +166,14 @@ textarea.zk-invoer{padding:10px 12px}
 <div class="nav-groep" aria-hidden="true">Werk</div>
 <button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="dashboard">Dashboard</button>
 <button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="klussen">Klussen</button>
-<button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="planning">Planning</button>
-<button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="planarchief">Planning-archief</button>
 <button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="orders">Orders</button>
 <button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="uren">Uren</button>
 <button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="vrachten">eVDM</button>
-<button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="kaart">Kaart</button>
-<button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="scans">Scans</button>
 <button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="containers">Containers</button>
 <div class="nav-groep" aria-hidden="true">Financieel</div>
 <button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="facturen">Facturen</button>
 <button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="inkoop">Inkoop</button>
 <button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="producten">Producten</button>
-<button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="tol">Tol</button>
 <button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="mts">Facturen Wempe B.V.</button>
 <button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="klanten">Klanten</button>
 <button class="tab-btn px-4 py-3 text-sm font-medium border-b-2 border-transparent hover:text-emerald-600 dark:hover:text-emerald-400" data-tab="diensten">Diensten</button>
@@ -4792,6 +4787,31 @@ const rekenGetal=v=>{const r=rekenUit(v);return r==null?getal(v):r};
 const orderTotaal=o=>(o.regels||[]).reduce((s,r)=>s+getal(r.aantal)*getal(r.prijs),0);
 const nieuwOrdernr=()=>{let m=0;DB.list('orders').forEach(o=>{const r=/^O(\d+)$/.exec(o.ordernr||'');if(r)m=Math.max(m,parseInt(r[1],10))});return 'O'+String(m+1).padStart(4,'0')};
 const datumNL=d=>d?String(d).split('-').reverse().join('-'):'';
+let toFilter={q:'',bron:'alles'};
+function toLaadnrs(t){return [...new Set(String(t.ordernummer||'').match(/R\d{9}FR/g)||[])]}
+function toBereik(t){const m=String(t.ordernummer||'').match(/R(\d{9})FR\s*t\/m\s*R(\d{9})FR/);const r=[];if(m){for(let n=+m[1];n<=+m[2]&&r.length<300;n++)r.push('R'+String(n).padStart(9,'0')+'FR')}return r}
+function toAlleNrs(t){return [...new Set([...toLaadnrs(t),...toBereik(t)])]}
+function toFactuurBij(nr){return DB.list('facturen').find(f=>(f.regels||[]).some(r=>String(r.detail||'').includes(nr)))}
+function renderTransportorders(){
+  const alle=(CACHE.transportorders||[]).slice();
+  const f=toFilter,q=f.q.trim().toLowerCase();
+  const lijst=alle.filter(t=>{
+    if(f.bron==='sfp'&&!/sfp/i.test(t.opdrachtgever||''))return false;
+    if(f.bron==='ej'&&!/ej/i.test(t.opdrachtgever||''))return false;
+    if(q&&![t.ordernummer,t.opdrachtgever,t.laadplaats,t.losplaats,t.product,t.opmerking].join(' ').toLowerCase().includes(q))return false;
+    return true});
+  const nS=alle.filter(t=>/sfp/i.test(t.opdrachtgever||'')).length,nE=alle.filter(t=>/ej/i.test(t.opdrachtgever||'')).length;
+  const chips=[['alles','Alles ('+alle.length+')'],['sfp','SFP ('+nS+')'],['ej','EJ Bio ('+nE+')']];
+  return `<div class="flex flex-wrap gap-2 mb-3"><input id="toZoek" value="${esc(f.q)}" placeholder="Zoeken op ordernummer, laad- of losplaats" class="flex-1 min-w-[180px] border rounded-xl px-3 py-2 bg-white dark:bg-gray-700 dark:border-gray-600"></div>
+  <div class="flex flex-wrap gap-2 mb-4">${chips.map(([k,t])=>`<button data-tof="${k}" class="px-3 py-2 rounded-full text-sm min-h-[40px] border ${f.bron===k?'bg-black text-white border-black dark:bg-white dark:text-black':'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-600'}">${esc(t)}</button>`).join('')}</div>
+  <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">${lijst.length?lijst.map(t=>{const nrs=toAlleNrs(t);const gef=nrs.filter(n=>toFactuurBij(n));const fnrs=[...new Set(gef.map(n=>(toFactuurBij(n)||{}).nummer).filter(Boolean))];
+    return `<div class="bg-white dark:bg-gray-800 rounded-2xl shadow p-4 border border-gray-100 dark:border-gray-700">
+    <div class="flex items-center justify-between gap-2 mb-1"><span class="text-xs font-semibold text-gray-600 dark:text-gray-300">${esc(t.opdrachtgever||'')}</span><span class="text-xs text-gray-500">${t.ontvangen_op?esc(datumNL(String(t.ontvangen_op).slice(0,10))):''}</span></div>
+    <div class="font-semibold text-gray-800 dark:text-gray-100 break-words">${esc(t.ordernummer||'(zonder nummer)')}</div>
+    ${t.laaddatum?`<div class="text-xs text-gray-500">Laden: ${esc(datumNL(t.laaddatum))}</div>`:''}
+    ${t.laadplaats?`<div class="text-sm text-gray-600 dark:text-gray-300">Van: ${esc(t.laadplaats)}</div>`:''}
+    ${t.losplaats?`<div class="text-sm text-gray-600 dark:text-gray-300">Naar: ${esc(t.losplaats)}</div>`:''}
+    <div class="flex items-center justify-between mt-2 text-xs text-gray-500"><span>${esc(t.hoeveelheid||t.product||'')}</span>${nrs.length?`<span class="${gef.length===nrs.length?'text-emerald-600':gef.length?'text-amber-600':'text-gray-400'}">${gef.length?'Gefactureerd '+gef.length+'/'+nrs.length+(fnrs.length?' ('+esc(fnrs.join(', '))+')':''):'Nog niet gefactureerd'}</span>`:''}</div></div>`}).join(''):'<p class="text-gray-400 py-8 md:col-span-3 text-center">Nog geen transportorders ontvangen.</p>'}</div>`}
 function renderOrders(){
   const alle=DB.list('orders').slice().sort((a,b)=>(b.ordernr||'').localeCompare(a.ordernr||''));
   const f=orderFilter,q=f.q.trim().toLowerCase();
@@ -4803,8 +4823,18 @@ function renderOrders(){
   });
   const tel=s=>alle.filter(o=>o.status===s).length;
   const chips=[['open','Lopend ('+alle.filter(o=>o.status!=='Gefactureerd').length+')'],...ORDER_STATUS.map(s=>[s,s+' ('+tel(s)+')']),['alles','Alles ('+alle.length+')']];
+  const weergave=orderFilter.weergave||'eigen';
+  const nTO=(CACHE.transportorders||[]).length;
+  const schakel=`<div class="flex gap-2 mb-4"><button data-oweer="eigen" class="px-4 py-2 rounded-xl text-sm min-h-[44px] border ${weergave==='eigen'?'bg-black text-white border-black dark:bg-white dark:text-black':'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-600'}">Eigen orders (${alle.length})</button><button data-oweer="ontvangen" class="px-4 py-2 rounded-xl text-sm min-h-[44px] border ${weergave==='ontvangen'?'bg-black text-white border-black dark:bg-white dark:text-black':'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-600'}">Ontvangen transportorders (${nTO})</button></div>`;
+  if(weergave==='ontvangen'){
+    $('main').innerHTML=`<div class="max-w-full mx-auto"><h2 class="text-xl font-bold mb-1 text-gray-800 dark:text-gray-100">Orders</h2><p class="text-xs text-gray-500 dark:text-gray-400 mb-4">Transportorders van SFP en EJ Bio zoals de dagelijkse mailcheck ze binnenhaalt. Per order zie je of de laadnummers al op een factuur staan.</p>${schakel}${renderTransportorders()}</div>`;
+    document.querySelectorAll('[data-oweer]').forEach(b=>b.onclick=()=>{orderFilter.weergave=b.dataset.oweer;renderOrders()});
+    $('toZoek').oninput=e=>{toFilter.q=e.target.value;const p=e.target.selectionStart;renderOrders();const z=$('toZoek');z.focus();try{z.setSelectionRange(p,p)}catch(x){}};
+    document.querySelectorAll('[data-tof]').forEach(b=>b.onclick=()=>{toFilter.bron=b.dataset.tof;renderOrders()});
+    return;
+  }
   $('main').innerHTML=`<div class="max-w-full mx-auto"><h2 class="text-xl font-bold mb-1 text-gray-800 dark:text-gray-100">Orders</h2>
-  <p class="text-xs text-gray-500 dark:text-gray-400 mb-4">Je eigen tickets voor werk dat meerdere dagen duurt. Medewerkers zien dit niet en het staat los van de klussen.</p>
+  <p class="text-xs text-gray-500 dark:text-gray-400 mb-4">Je eigen tickets voor werk dat meerdere dagen duurt. Medewerkers zien dit niet en het staat los van de klussen.</p>${schakel}
   <div class="flex flex-wrap gap-2 mb-3"><button id="btnNieuwOrder" class="px-4 py-2 bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 min-h-[48px] font-medium">+ Nieuwe order</button>
   <input id="orderZoek" value="${esc(f.q)}" placeholder="Zoeken op klant, nummer of tekst" class="flex-1 min-w-[180px] border rounded-xl px-3 py-2 bg-white dark:bg-gray-700 dark:border-gray-600"></div>
   <div class="flex flex-wrap gap-2 mb-4">${chips.map(([k,t])=>`<button data-ofs="${k}" class="px-3 py-2 rounded-full text-sm min-h-[40px] border ${f.status===k?'bg-black text-white border-black dark:bg-white dark:text-black':'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-600'}">${esc(t)}</button>`).join('')}</div>
@@ -4815,6 +4845,7 @@ function renderOrders(){
     <div class="text-sm text-gray-600 dark:text-gray-300">${kl?esc(kl.naam):'<span class="text-gray-400">Geen klant</span>'}</div>
     ${o.startdatum||o.einddatum?`<div class="text-xs text-gray-500 mt-1">${esc(datumNL(o.startdatum))}${o.einddatum?' t/m '+esc(datumNL(o.einddatum)):''}</div>`:''}
     <div class="flex items-center justify-between mt-2 text-xs text-gray-500"><span>${(o.regels||[]).length} regel(s)${(o.fotos||[]).length?' · '+(o.fotos||[]).length+' foto\'s':''}</span><span class="font-semibold text-gray-800 dark:text-gray-100 text-sm">${tot?eurO(tot):''}</span></div></button>`}).join(''):'<p class="text-gray-400 py-8 md:col-span-2 xl:col-span-3 text-center">Geen orders gevonden.</p>'}</div></div>`;
+  document.querySelectorAll('[data-oweer]').forEach(b=>b.onclick=()=>{orderFilter.weergave=b.dataset.oweer;renderOrders()});
   $('btnNieuwOrder').onclick=()=>openOrderEditor(null);
   $('orderZoek').oninput=e=>{orderFilter.q=e.target.value;const p=e.target.selectionStart;renderOrders();const z=$('orderZoek');z.focus();try{z.setSelectionRange(p,p)}catch(x){}};
   document.querySelectorAll('[data-ofs]').forEach(b=>b.onclick=()=>{orderFilter.status=b.dataset.ofs;renderOrders()});
@@ -5733,6 +5764,10 @@ async function laadAlles(){
       CACHE.orders = Array.isArray(o) ? o : [];
     } catch (e) { CACHE.orders = CACHE.orders || [] }
   }
+  // Ontvangen transportorders (dagelijkse mailcheck): alleen beheer; mag ontbreken.
+  if (isBeheer()) {
+    try { const o = await sbREST('/rest/v1/transportorders?select=*&order=ontvangen_op.desc&limit=2000'); CACHE.transportorders = Array.isArray(o) ? o : [] } catch (e) { CACHE.transportorders = CACHE.transportorders || [] }
+  }
   // Planning-archief en vervaldata: alleen beheer; mogen ontbreken zolang de tabellen niet zijn aangemaakt.
   if (isBeheer()) {
     for (const t of ['planningen', 'vervaldata', 'klus_notities', 'producten', 'facturen', 'facturen_mts', 'instellingen', 'factuur_teller']) {
@@ -6080,15 +6115,15 @@ function renderCurrentView(){
       case 'mts':renderMts();break;
       case 'containers':renderContainers();break;
       case 'vrachten':renderVrachten();break;
-      case 'tol':renderTol();break;
-      case 'kaart':renderKaart();break;
-      case 'scans':renderScans();break;
+      
+      
+      
       case 'klanten':renderKlanten();break;
       case 'diensten':renderDiensten();break;
       case 'materieel':renderMaterieel();break;
       case 'werknemers':renderWerknemers();break;
-      case 'planning':renderPlanning();break;
-      case 'planarchief':renderPlanArchief();break;
+      
+      
       case 'keuringen':renderKeuringen();break;
       case 'uren':renderUrenOverzicht();break;
       case 'export':renderExports();break;
@@ -6106,8 +6141,8 @@ function renderBottomNav(){
 // Na elke render de rolregels toepassen (medewerker = alleen eigen uren)
 function naRender(){ try{pasRolToe()}catch(e){} }
 // Terugknop van de browser: elke pagina (tabblad) krijgt een eigen plek in de browsergeschiedenis.
-const BEHEER_TABS=['inkoop','containers','dashboard','klussen','facturen','producten','mts','vrachten','tol','kaart','scans','orders','klanten','diensten','materieel','keuringen','werknemers','planning','planarchief','uren','export','accounts'];
-const BEHEER_ALLEEN=['inkoop','accounts','orders','planarchief','keuringen','facturen','producten','mts','vrachten','tol','kaart','scans'];
+const BEHEER_TABS=['inkoop','containers','dashboard','klussen','facturen','producten','mts','vrachten','orders','klanten','diensten','materieel','keuringen','werknemers','uren','export','accounts'];
+const BEHEER_ALLEEN=['inkoop','accounts','orders','keuringen','facturen','producten','mts','vrachten'];
 function navStaat(){return {m:currentMode,v:currentView,t:currentBeheerTab}}
 function navPush(vervang){
   try{
