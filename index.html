@@ -2330,16 +2330,16 @@ async function inkTekst(r){
   }
   try{const o=await scanTekstLezen({pad:r.pad,type:r.type,bestandsnaam:r.bestandsnaam});return o.tekst||''}catch(e){return ''}
 }
-async function inkLeesAlles(){
+async function inkLeesAlles(altijd){
   if(INK.lezen)return;INK.lezen=true;
   try{for(const r of DB.list('inkoopfacturen').filter(x=>x.status==='nieuw'&&x.tekst==null)){
-    if(currentBeheerTab!=='inkoop')break;
+    if(!altijd&&currentBeheerTab!=='inkoop')break;
     let tekst='';try{tekst=await inkTekst(r)}catch(e){tekst=''}
     const nu=DB.get('inkoopfacturen',r.id);if(!nu)continue;
     const geraden=inkRaad({...nu,tekst});const upd={...nu,tekst:tekst||''};
     Object.entries(geraden).forEach(([k,v])=>{if(v!=null&&v!==''&&(upd[k]==null||upd[k]===''))upd[k]=v});
     DB.update('inkoopfacturen',r.id,upd);if(currentBeheerTab==='inkoop'&&!INK.open)renderInkoop();
-  }}finally{INK.lezen=false}
+  }}finally{INK.lezen=false;try{dieselUitInkoop()}catch(e){console.warn('dieselprijs bijwerken',e)}}
 }
 async function inkOphalen(stil){
   if(CONFIG.MODE!=='supabase')return;INK.bezig=true;if(!stil&&currentBeheerTab==='inkoop')renderInkoop();
@@ -3471,7 +3471,7 @@ function openPerceelEditor(p,nieuw){
 // per klus telt de prijs die op die dag gold.
 // ============================================================================
 function dieselInst(){const r=DB.get('instellingen','diesel');const w=(r&&r.waarde)||{};return {basis:w.basis!=null?Number(w.basis):1.40,verbruik:w.verbruik!=null?Number(w.verbruik):25,prijzen:Array.isArray(w.prijzen)?w.prijzen:[]}}
-function bewaarDiesel(w){if(DB.get('instellingen','diesel'))DB.update('instellingen','diesel',{waarde:w});else DB.insert('instellingen',{id:'diesel',waarde:w})}
+function bewaarDiesel(w){const r=DB.get('instellingen','diesel');if(r)DB.update('instellingen','diesel',{waarde:{...(r.waarde||{}),...w}});else DB.insert('instellingen',{id:'diesel',waarde:w})}
 function dieselPrijsOp(datum){const l=dieselInst().prijzen.filter(p=>p.vanaf&&p.prijs!=null&&p.vanaf<=(datum||'9999')).sort((a,b)=>b.vanaf.localeCompare(a.vanaf));return l[0]||null}
 // datum van een factuurregel (uit de klus, of de datum vooraan in het detail)
 function regelDatum(r,f){
@@ -3499,6 +3499,9 @@ function dieselParse(paginas){
   const regels=[];
   for(const p of paginas){const rij={};for(const it of p){if(!it.str.trim())continue;const k=Math.round(it.y/2);(rij[k]=rij[k]||[]).push(it)}
     Object.keys(rij).map(Number).sort((a,b)=>b-a).forEach(k=>regels.push(rij[k].sort((a,b)=>a.x-b.x).map(i=>i.str).join(' ').replace(/\s+/g,' ').trim()))}
+  return dieselParseRegels(regels);
+}
+function dieselParseRegels(regels){
   const alles=regels.join('\n');
   const dmy=s=>{const m=/(\d{1,2})-(\d{1,2})-(\d{2,4})/.exec(s||'');if(!m)return null;const j=m[3].length===2?'20'+m[3]:m[3];return j+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0')};
   const nlGetal=s=>{s=s.replace(/\./g,'').replace(',','.');return parseFloat(s)};
@@ -3524,6 +3527,29 @@ function dieselParse(paginas){
     if(!uit.some(x=>x.datum===datum&&x.liters===best.liters))uit.push({datum,factuurnr:fnr,...best});
   });
   return uit;
+}
+// Automatisch: nieuwe bulkleveringen uit de inkoopfacturen bij de dieselprijzen zetten.
+// Alleen vanaf 1000 liter (tankbeurten en toeslagen op andere facturen tellen niet). Elke inkoopfactuur
+// wordt één keer verwerkt (waarde.gezien), dus een prijs die je zelf weghaalt komt niet terug.
+function dieselUitTekst(tekst){
+  if(/\bDKV\b/i.test(tekst||''))return [];
+  return dieselParseRegels(String(tekst||'').split('\n').map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean)).filter(x=>x.datum&&x.liters>=1000);
+}
+function dieselUitInkoop(){
+  if(!isBeheer())return;
+  const rec=DB.get('instellingen','diesel');const w=(rec&&rec.waarde)||{};
+  const gezien=new Set(w.gezien||[]),bestaand=w.prijzen||[],prijzen=bestaand.slice(),nieuw=[];let veranderd=false;
+  DB.list('inkoopfacturen').filter(r=>r.status!=='weg'&&r.tekst&&!gezien.has(r.id)).forEach(r=>{
+    const gevonden=dieselUitTekst(r.tekst);if(!gevonden.length)return;
+    gevonden.forEach(x=>{const nr=x.factuurnr||r.factuurnummer||'';
+      if(bestaand.some(p=>nr&&(p.opmerking||'').split(' · ')[0]==='Factuur '+nr))return;
+      if(prijzen.some(p=>p.vanaf===x.datum&&Math.abs(Number(p.prijs)-x.prijs)<0.00005))return;
+      const p={vanaf:x.datum,prijs:x.prijs,opmerking:'Factuur '+nr+' · '+x.liters.toLocaleString('nl-NL')+' l',auto:true};prijzen.push(p);nieuw.push(p)});
+    gezien.add(r.id);veranderd=true;
+  });
+  if(!veranderd)return;
+  bewaarDiesel({prijzen,gezien:[...gezien]});
+  if(nieuw.length){const l=nieuw.sort((a,b)=>b.vanaf.localeCompare(a.vanaf))[0];toast('Dieselprijs bijgewerkt: € '+l.prijs.toLocaleString('nl-NL',{minimumFractionDigits:2,maximumFractionDigits:4})+'/l vanaf '+datumNL(l.vanaf),'success')}
 }
 function openDieselInstellingen(){
   const d=dieselInst();const prijzen=d.prijzen.map(p=>({...p}));
@@ -5733,6 +5759,8 @@ async function laadAlles(){
     } catch (e) { (CACHE.diensten || []).forEach(d => { if (d.tarief == null) d.tarief = 35 }) }
   }
   cacheBewaar();
+  // nieuwe inkoopfacturen op de achtergrond lezen, zodat de dieselprijs vanzelf bijgewerkt is
+  if (isBeheer()) setTimeout(() => { if (navigator.onLine) inkLeesAlles(true) }, 3000);
 }
 
 // ---- inlogscherm ----
