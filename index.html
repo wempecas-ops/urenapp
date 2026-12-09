@@ -2250,7 +2250,7 @@ async function factuurPdf(id,actie){
 // === INKOOP (inkomende facturen) ==========================================
 // Doorsturen naar facturencaswempe+inkoop@gmail.com → /api/scans?soort=inkoop zet ze in "inkoopfacturen".
 // De app leest de pdf, vult leverancier/datum/bedragen in (te controleren) en leert per leverancier.
-const INK={tab:'controle',bezig:false,lezen:false,zoek:'',jaar:null,kw:null,open:null,fout:'',yuki:{}};
+const INK={tab:'controle',bezig:false,lezen:false,zoek:'',sort:'datum',jaar:null,kw:null,open:null,fout:'',yuki:{}};
 const INK_CAT=['Brandstof','Onderhoud & reparatie','Onderdelen','Banden','Tol','Verzekering','Lease & financiering','Huur','Inhuur & charters','Kantoor & telefoon','Overig'];
 const inkGetal=s=>{s=String(s).replace(/[€\s]/g,'');if(/,\d{2}$/.test(s))s=s.replace(/\./g,'').replace(',','.');else s=s.replace(/,/g,'');const n=parseFloat(s);return isNaN(n)?null:n};
 const INK_BEDRAG=/-?€?\s?-?\d{1,3}(?:[.\s]\d{3})*,\d{2}(?!\d)|-?€?\s?-?\d+\.\d{2}(?!\d)/g;
@@ -2397,7 +2397,12 @@ function renderInkoop(){
   const tabs={controle:alle.filter(r=>r.status==='nieuw'),open:alle.filter(r=>r.status!=='nieuw'&&!r.betaaldOp),betaald:alle.filter(r=>r.betaaldOp),alles:alle};
   const q=zoekNorm(INK.zoek);
   let lijst=(tabs[INK.tab]||[]).filter(r=>!q||zoekNorm([r.leverancier,r.factuurnummer,r.onderwerp,r.bestandsnaam,r.categorie].join(' ')).includes(q));
-  lijst.sort((a,b)=>String(datumVan(b)).localeCompare(String(datumVan(a))));
+  const bedr=r=>r.bedragIncl!=null?Number(r.bedragIncl):null;
+  const metLeeg=(f,rich)=>(a,b)=>{const x=f(a),y=f(b);if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;return rich*(x<y?-1:x>y?1:0)};
+  const sorteer={datum:(a,b)=>String(datumVan(b)).localeCompare(String(datumVan(a))),
+    bedragHoog:metLeeg(bedr,-1),bedragLaag:metLeeg(bedr,1),
+    vervalEerst:metLeeg(r=>r.vervaldatum||null,1),vervalLaatst:metLeeg(r=>r.vervaldatum||null,-1)};
+  lijst.sort(sorteer[INK.sort]||sorteer.datum);
   const vandaag=vandaagIso();const openTot=r2(tabs.open.reduce((s,r)=>s+(Number(r.bedragIncl)||0),0));
   const kaart=(t,v,sub,kleur)=>`<div class="zk-kaart" style="padding:14px 16px;flex:1 1 170px"><div style="font-size:12px;color:#5a655e">${t}</div><div style="font-size:22px;font-weight:700;margin-top:4px;color:${kleur||'inherit'}">${v}</div>${sub?`<div style="font-size:12px;color:#5a655e;margin-top:2px">${sub}</div>`:''}</div>`;
   const yk=r=>{const y=INK.yuki[r.id];if(!y)return '';const verstuurd=y.verstuurdOp||y.verstuurd_op;return verstuurd?'<div style="font-size:12px;color:#245a39;margin-top:2px">✓ naar Yuki</div>':`<div style="font-size:12px;color:${y.fout?'#b42318':'#8a5a12'};margin-top:2px">${y.fout?'Naar Yuki mislukt':'Wacht op Yuki'}</div>`};
@@ -2428,7 +2433,8 @@ function renderInkoop(){
    ${Object.keys(perCat).length?`<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px">${Object.entries(perCat).sort((a,b)=>b[1]-a[1]).map(([c,v])=>`<span style="font-size:12px;background:#f1f4ef;border-radius:999px;padding:4px 10px">${esc(c)}: <strong>${eurF(v)}</strong></span>`).join('')}</div>`:''}
    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:22px 0 10px">
     ${[['controle','Nakijken ('+tabs.controle.length+')'],['open','Openstaand ('+tabs.open.length+(openTot?' · '+eurF(openTot):'')+')'],['betaald','Betaald'],['alles','Alles'],['contacten','Leveranciers & e-mail']].map(([k,l])=>`<button type="button" data-inktab="${k}" class="${INK.tab===k?'zk-hoofd':'zk-knop'}">${l}</button>`).join('')}
-    <input id="inkZoek" type="search" value="${esc(INK.zoek)}" placeholder="Zoek leverancier, nummer…" class="zk-invoer" style="margin-left:auto;min-width:220px"></div>
+    <select id="inkSort" class="zk-invoer" style="margin-left:auto;min-height:36px" aria-label="Sorteren">${[['datum','Nieuwste factuur eerst'],['bedragHoog','Bedrag: hoog naar laag'],['bedragLaag','Bedrag: laag naar hoog'],['vervalEerst','Vervaldatum: verlopen/vroegste eerst'],['vervalLaatst','Vervaldatum: laatste eerst']].map(([k,l])=>`<option value="${k}" ${INK.sort===k?'selected':''}>${l}</option>`).join('')}</select>
+    <input id="inkZoek" type="search" value="${esc(INK.zoek)}" placeholder="Zoek leverancier, nummer…" class="zk-invoer" style="min-width:220px"></div>
    <div class="zk-kaart" style="overflow-x:auto">${INK.tab==='contacten'?inkContactenHtml(alle):lijst.length?`<table style="width:100%;border-collapse:collapse;font-size:14px"><thead><tr style="text-align:left;font-size:12px;color:#5a655e"><th style="padding:10px 8px">Betaald</th><th style="padding:10px 8px">Leverancier</th><th style="padding:10px 8px">Datum</th><th style="padding:10px 8px;text-align:right">Bedrag</th><th></th></tr></thead><tbody>${lijst.map(rij).join('')}</tbody></table>`
     :`<div style="padding:26px;text-align:center;color:#5a655e">${INK.tab==='controle'?'Niets na te kijken.':'Geen facturen.'}</div>`}</div></div>`;
   $('inkOphalen').onclick=()=>inkOphalen(false);
@@ -2436,6 +2442,7 @@ function renderInkoop(){
   $('inkNieuw').onclick=()=>{const r=DB.insert('inkoopfacturen',{ontvangenOp:new Date().toISOString(),bestandsnaam:'(handmatig)',status:'nieuw',tekst:'',factuurdatum:vandaagIso()});openInkoop(r.id)};
   $('inkJaar').onchange=e=>{INK.jaar=+e.target.value;renderInkoop()};$('inkKw').onchange=e=>{INK.kw=+e.target.value;renderInkoop()};
   document.querySelectorAll('[data-inktab]').forEach(b=>b.onclick=()=>{INK.tab=b.dataset.inktab;renderInkoop()});
+  $('inkSort').onchange=e=>{INK.sort=e.target.value;renderInkoop()};
   $('inkZoek').oninput=e=>{INK.zoek=e.target.value;const p=e.target.selectionStart;renderInkoop();const z=$('inkZoek');z.focus();try{z.setSelectionRange(p,p)}catch(x){}};
   document.querySelectorAll('[data-inkbet]').forEach(c=>c.onchange=()=>{const r=DB.get('inkoopfacturen',c.dataset.inkbet);if(!r)return;DB.update('inkoopfacturen',r.id,{...r,betaaldOp:c.checked?vandaagIso():null});toast(c.checked?'Gemarkeerd als betaald':'Weer openstaand','success');renderInkoop()});
   document.querySelectorAll('[data-inkok]').forEach(b=>b.onclick=()=>{const r=DB.get('inkoopfacturen',b.dataset.inkok);if(!r)return;
